@@ -2,7 +2,12 @@
 
 Efficient random sampling for constraint-based (COBRA) models. `gapsplit` samples both convex (LP) and non-convex (MILP) models by targeting unexplored regions of the solution space.
 
-`gapsplit` is available for Matlab and Python.
+GapSplit is available for [MATLAB](#matlab) and [Python](#python).
+
+The `optimized` branch adds an optional speedup for Python. After each draw,
+GapSplit updates the gaps between sampled values so it can find the next
+target without sorting every previous draw. The [Python guide](python/README.md)
+explains how to build it and compare the results with the original sampler.
 
 ## Matlab
 
@@ -43,31 +48,28 @@ To sample [TIGER](https://github.com/pauljensen/tiger), pass the model to `gapsp
 
 ## Python
 
-The `gapsplit.py` module is compatible with [cobrapy](https://opencobra.github.io/cobrapy). To test your installation, run the module as a script.
-```sh
-$ python3 gapsplit.py
-Calculating feasible ranges using FVA.
-Targeting 87/95 unblocked primary variables.
-Targeting 4 secondary variables.
+The Python sampler uses [COBRApy](https://opencobra.github.io/cobrapy).
+Build the gap index and run the quick tests from the repository root.
 
- Sample   Coverage   MinGap   Median   MaxGap     Elapsed     Remaining   Infeasible
- 10/100     38.47%   0.2500   0.6096   0.9434        0.33          2.96            0
- 20/100     59.19%   0.1292   0.3997   0.6743        0.62          2.50            0
- 30/100     67.75%   0.1219   0.3227   0.5010        0.92          2.14            0
- 40/100     72.82%   0.1112   0.2635   0.4019        1.20          1.80            0
- 50/100     77.77%   0.1022   0.2369   0.3352        1.50          1.50            0
- 60/100     80.07%   0.0625   0.1948   0.2906        1.80          1.20            0
- 70/100     80.79%   0.0625   0.1874   0.2505        2.09          0.90            0
- 80/100     83.56%   0.0550   0.1677   0.2420        2.39          0.60            0
- 90/100     84.79%   0.0540   0.1574   0.2094        2.68          0.30            0
-100/100     85.59%   0.0540   0.1498   0.1948        2.96          0.00            0
+```sh
+cd python
+make test
 ```
 
-`gapsplit` can use the Gurobi interface directly to significantly reduce sampling times. Use the `gurobi_direct=True` parameter to enable this feature.
+You can also run the sampler without compiling anything. By default, it uses
+the index if available and sorts the previous samples otherwise. The setting
+`gap_method="indexed"` requires the index, which is useful when timing a run.
 
-### Using `gapsplit` without the COBRA Toolbox
+See the [Python guide](python/README.md) for a working example, memory
+requirements, parallel builds and a comparison with the original sampler.
+The direct Gurobi option (`gurobi_direct=True`) works independently of the
+gap calculation.
 
-A self-contained version of `gapsplit` can sample an LP or MPS file directly. The package can be installed with `pip install gapsplit`.
+### Sampling LP or MPS files
+
+The separate package installed by `pip install gapsplit` reads LP or MPS
+files directly. To use the index in this branch, import the module from
+the `python` directory in this checkout.
 
 ## Citation
 

@@ -1,4 +1,4 @@
-"""Sample COBRA models with optional incremental largest-gap tracking."""
+"""Sample COBRA models by targeting gaps between observed flux values."""
 
 import ctypes
 from functools import lru_cache
@@ -22,14 +22,19 @@ def gapsplit(
         quiet=False,
         gurobi_direct=False, *,
         gap_method="auto", gap_threads=1):
-    """Randomly sample a COBRA model.
+    """Draw feasible flux samples from a COBRA model.
+
+    For each reaction, GapSplit looks for the widest interval between
+    observed fluxes, including the two ends of the feasible range. It aims
+    for the midpoint of that interval when it targets the reaction.
 
     Parameters
     ----------
     model: cobra.Model
-        The model to sample. The model will not be modified during sampling.
+        The model to sample. Temporary changes to its reaction bounds
+        and objective are restored after each attempt.
     n: integer
-        Number of samples to generate
+        Number of samples to generate.
     max_tries: integer, optional, default=None
         Sampling attempts that return infeasible or unbounded solutions are
         discarded. Thus the total number of optimizations may exceed `n` for
@@ -37,58 +42,50 @@ def gapsplit(
         None (default), gapsplit will continue until `n` feasible samples are
         found.
     primary: str, optional, default='sequential'
-        Strategy for selection the primary target. Targets are chosen
-        sequentially ('sequential', default), randomly ('random'), or by always
-        targeting the variable with the largest relative gap ('max').
+        Cycle through eligible reactions ('sequential'), choose one at
+        random ('random'), or pick the reaction whose largest gap covers
+        the greatest fraction of its feasible range ('max').
     primary_tol: float, optional, default=0.001
-        The primary target is split by setting the upper and lower bounds to
-        the midway point of the max gap. The bounds are set to within +/-
-        `primary_tol` times the width of the gap to avoid infeasible solutions
-        due to numerical issues.
-    secondary_frac: float, optional, default=0.05
-        Fraction of model variables randomly chosen as secondary targets during
-        each iteration. Default is 0.05 (5% of reactions). If 0, no secondary
-        targeting is used; this may decrease coverage but improves runtime for
-        numerically difficult models.
+        Allow the primary flux to vary on either side of the midpoint by
+        `primary_tol` times the gap width.
+    secondary_frac: float or int, optional, default=0.05
+        A fraction below 1 selects that share of all reactions, rounded
+        down. Use 0 to disable secondary targets or a positive integer
+        for a fixed count. The count cannot exceed the number of eligible
+        reactions.
     fva: pandas.DataFrame, optional, default=None
-        gapsplit uses flux variability analysis (FVA) to find the feasible
-        ranges for each variable. The user can supply the output of a previous
-        `cobra.flux_analysis.flux_variability_analysis` run to avoid re-running
-        FVA. If None (default), gapsplit will run FVA.
+        Supply a flux variability analysis (FVA) table in model reaction
+        order, with columns named `minimum` and `maximum`. By default,
+        GapSplit calculates these bounds before sampling.
     min_range: float, optional, default=1e-5
-        Variables are targeted only if their feasible range is larger than
-        this value.
+        Only target reactions whose feasible range is at least this wide.
     enforce_range: boolean, optional, default=True
-        If true (default), round solutions to fall within the feasible range.
-        This prevents small deviations outside the feasible range from causing
-        small decreases in coverage.
+        Clip fluxes to their FVA bounds to account for solver tolerances.
     report_interval: float or int, optional, default=0.1
-        Show the coverage and gap statistics at this interval. If a number
-        between 0.0 and 1.0 is given, gapsplit reports when that fraction of
-        `n` samples is finished (i.e. if N=1000 and reportInterval=0.1, reports
-        are printed every 100 samples.) To turn off reporting, set to 0.
+        Print progress every few samples. A fraction of `n` is rounded down
+        to a whole number of samples. For example, 0.1 reports every 100
+        samples when `n=1000`. Zero disables progress rows.
     quiet: boolean, optional, default=False
         Set to true to suppress GapSplit status updates.
     gurobi_direct: boolean, optional, default=False
-        Use the gurobipy interface directly to sample the model. This can
-        significantly reduce sampling times and gives identical results.
-        Requires the gurobipy model and model.solver be set to 'gurobi'.
+        Call Gurobi directly. Requires gurobipy and a model configured
+        with the Gurobi solver.
     gap_method: {"auto", "indexed", "sort"}, default="auto"
-        Use incremental gap tracking if built and the FVA ranges support
-        it. "indexed" requires the native library and range clipping.
-        "sort" always uses the original full-history sort.
+        "auto" uses the compiled index when possible and falls back to
+        sorting. "indexed" requires the library, finite positive ranges
+        and `enforce_range=True`. "sort" sorts all past fluxes on each
+        attempt, as in the original sampler.
     gap_threads: int, default=1
-        Workers for independent reaction updates in an OpenMP build.
-        Samples are always generated sequentially.
+        Number of threads for updating reaction gaps in an OpenMP build
+        (1 to 256). Serial builds use one thread. This setting leaves the
+        solver's thread count and the order of samples unchanged.
 
     Returns
     -------
     pandas.DataFrame
-        A data frame with rows = samples and columns = reactions. This is the
-        same format as the other cobrapy samplers.
+        Each row is an accepted sample and each column is a reaction.
+        The result can have fewer than `n` rows if `max_tries` is reached.
     """
-    # output has rows = samples, columns = variables
-    # cobrapy returns a pandas DF
 
     if quiet:
         report = lambda s: None
@@ -172,8 +169,7 @@ def gapsplit(
                 new_sample[new_sample < fva.minimum] = fva.minimum[new_sample < fva.minimum]
 
             samples[k,:] = new_sample
-            # Failed attempts never enter the index. Use the same clipped
-            # float64 values as the original history, including Series input.
+            # Use the exact values stored in the sample table after clipping.
             if index is not None:
                 try:
                     index.add(samples[k, idxs])
@@ -236,26 +232,9 @@ def _generate_sample_gurobi_direct(
         secondary_vars=None, secondary_targets=None, secondary_weights=None):
     """Solve the model directly with the gurobipy interface.
 
-    Cobrapy models have several features that makes them slow to sample. We can
-    apply some Gurobi-specific optimizations to improve gapsplit runtimes.
-        - "Unsplit" all the variables from forward and reverse to a single
-          reaction that has positive and negative fluxes.
-        - Set the objectives directly to skip the sympy interface.
-        - Collection solutions for all variables simultaneously.
-
-    The first optimization is handled by _reduce_gurobi. The latter tricks
-    are used in this function.
-
-    Inputs
-    ------
-    model: grb model object
-        A copy of the Gurobi model object from cobra_mode._solver.problem.
-        This model should be reduced using _reduce_gurobi.
-    <all other inputs from _generate_sample>
-
-    Returns
-    -------
-    Either a NumPy array with the new solution or None (if infeasible).
+    The model from _reduce_gurobi has one variable per reaction. Set the
+    objective directly and read all fluxes in one call. Return None if
+    Gurobi cannot find an optimal solution.
     """
 
     import gurobipy as grb
@@ -294,7 +273,7 @@ def _generate_sample_gurobi_direct(
 
 @lru_cache(maxsize=1)
 def _load_index():
-    path = Path(__file__).resolve().with_name("LOCAL__gap_index.so")
+    path = Path(__file__).resolve().with_name("_gap_index.so")
     lib = ctypes.CDLL(str(path))
     vector = np.ctypeslib.ndpointer(np.float64, ndim=1, flags=("C_CONTIGUOUS", "ALIGNED"))
     ptr, integer = ctypes.c_void_p, ctypes.c_int
@@ -322,7 +301,11 @@ class _GapIndex:
         self.span = high - low
         if not (np.isfinite(self.span) & (self.span > 0)).all():
             raise ValueError("The index needs finite positive FVA ranges")
-        self.lib = _load_index()
+        try:
+            self.lib = _load_index()
+        except AttributeError as exc:
+            # ctypes raises AttributeError if a required symbol is missing.
+            raise OSError("Incompatible gap index library") from exc
         self.handle = self.lib.gaps_new(low.size, int(capacity), int(threads), low, high)
         if not self.handle:
             raise MemoryError("Could not allocate the gap index")
@@ -365,7 +348,8 @@ def _make_index(method, fva, idxs, n, threads, enforce_range):
                          n, threads)
     except OSError as exc:
         if method == "indexed":
-            raise RuntimeError("Build the native gap index in python/ with make") from exc
+            raise RuntimeError("Cannot load the gap index. Run 'make' in python/ "
+                               "and restart Python.") from exc
     except (ValueError, MemoryError):
         if method == "indexed":
             raise

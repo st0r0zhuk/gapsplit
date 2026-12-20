@@ -1,4 +1,5 @@
-"""Run 'make test' from python/. Set GAPSPLIT_MASTER to test an original file."""
+"""Use 'make test' for gap checks or 'make compare' to include the original sampler."""
+from functools import lru_cache
 import importlib.util
 import os
 from pathlib import Path
@@ -14,9 +15,10 @@ import pandas as pd
 import gapsplit as gs
 
 
+@lru_cache(maxsize=1)
 def reference():
-    # Allow a check against an untouched checkout, including its legacy
-    # demo-only import on versions of COBRApy that removed cobra.test.
+    # The original script imports cobra.test for its demo. Recent versions
+    # of COBRApy have removed that module. The sampler never calls it.
     name = os.environ.get("GAPSPLIT_MASTER")
     if not name:
         return gs
@@ -35,7 +37,7 @@ class GapIndexTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(np.random.set_state, np.random.get_state())
 
-    def test_all_prefixes(self):
+    def test_gaps_after_each_draw(self):
         lo = np.array([-1., 0., -8., -3., 1., 0., -1e10])
         hi = np.array([1., 1., 0., 5., 3., 1e-4, 1e10])
         fva = pd.DataFrame(dict(minimum=lo, maximum=hi))
@@ -88,10 +90,26 @@ class GapIndexTests(unittest.TestCase):
         self.assertIsNotNone(gs._make_index("auto", *args, True))
         self.assertIsNone(gs._make_index("auto", *args, False))
         self.assertIsNone(gs._make_index("sort", *args, True))
-        with patch.object(gs, "_load_index", side_effect=OSError):
-            self.assertIsNone(gs._make_index("auto", *args, True))
-            with self.assertRaises(RuntimeError):
-                gs._make_index("indexed", *args, True)
+
+    def test_missing_or_incompatible_library(self):
+        fva = pd.DataFrame(dict(minimum=[0.], maximum=[1.]))
+        args = fva, np.array([0]), 8, 1, True
+        for error in (OSError, AttributeError):
+            with self.subTest(error=error), patch.object(gs, "_load_index", side_effect=error):
+                self.assertIsNone(gs._make_index("auto", *args))
+                with self.assertRaisesRegex(RuntimeError, "make"):
+                    gs._make_index("indexed", *args)
+
+    def test_rejected_row_leaves_all_gaps_unchanged(self):
+        index = gs._GapIndex(np.zeros(2), np.ones(2), 1, 2)
+        before = bits(index.query())
+        for invalid in (np.nan, np.inf, -0.5, 1.5):
+            with self.assertRaises(ValueError):
+                index.add(np.array([0.25, invalid]))
+            np.testing.assert_array_equal(bits(index.query()), before)
+        # A rejected row should not use the single available slot.
+        index.add(np.array([0.25, 0.5]))
+        np.testing.assert_array_equal(index.query()[1], [0.625, 0.25])
 
     @unittest.skipUnless(os.environ.get("GAPSPLIT_SOLVER"),
                          "Set GAPSPLIT_SOLVER to an installed QP solver for the textbook check")
@@ -110,7 +128,7 @@ class GapIndexTests(unittest.TestCase):
 
         original = reference()
         a, ra = run(original, **({"gap_method": "sort"} if original is gs else {}))
-        # Never pass this comparison by silently falling back to the full sort.
+        # A fallback to sorting would compare the original method to itself.
         with patch.object(gs, "_maxgap", side_effect=AssertionError("unexpected sorting")):
             b, rb = run(gs, gap_method="indexed", gap_threads=2)
         self.assertEqual(a.shape, (20, len(model.reactions)))
