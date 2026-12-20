@@ -1,10 +1,14 @@
+"""Sample COBRA models with optional incremental largest-gap tracking."""
 
+import ctypes
+from functools import lru_cache
+from pathlib import Path
 import time
+import weakref
 
 import numpy as np
 import pandas as pd
 import cobra
-import cobra.test
 
 
 def gapsplit(
@@ -16,7 +20,8 @@ def gapsplit(
         enforce_range=True,
         report_interval=0.1,
         quiet=False,
-        gurobi_direct=False):
+        gurobi_direct=False, *,
+        gap_method="auto", gap_threads=1):
     """Randomly sample a COBRA model.
 
     Parameters
@@ -62,12 +67,19 @@ def gapsplit(
         between 0.0 and 1.0 is given, gapsplit reports when that fraction of
         `n` samples is finished (i.e. if N=1000 and reportInterval=0.1, reports
         are printed every 100 samples.) To turn off reporting, set to 0.
-    quiet: boolean, optional, default=True
-        Set to false to keep gapslit from printing status updates.
+    quiet: boolean, optional, default=False
+        Set to true to suppress GapSplit status updates.
     gurobi_direct: boolean, optional, default=False
         Use the gurobipy interface directly to sample the model. This can
         significantly reduce sampling times and gives identical results.
         Requires the gurobipy model and model.solver be set to 'gurobi'.
+    gap_method: {"auto", "indexed", "sort"}, default="auto"
+        Use incremental gap tracking if built and the FVA ranges support
+        it. "indexed" requires the native library and range clipping.
+        "sort" always uses the original full-history sort.
+    gap_threads: int, default=1
+        Workers for independent reaction updates in an OpenMP build.
+        Samples are always generated sequentially.
 
     Returns
     -------
@@ -113,6 +125,7 @@ def gapsplit(
         grb_model = _reduce_gurobi(model)
 
     samples = np.zeros((n, len(model.reactions)))
+    index = _make_index(gap_method, fva, idxs, n, gap_threads, enforce_range)
     k = 0
     infeasible_count = 0
     if primary == 'sequential':
@@ -124,7 +137,10 @@ def gapsplit(
         if max_tries is not None and try_ >= max_tries:
             break
         try_ += 1
-        relative, target, width = _maxgap(samples[0:k,idxs], fva.iloc[idxs,:])
+        if index is None:
+            relative, target, width = _maxgap(samples[:k, idxs], fva.iloc[idxs, :])
+        else:
+            relative, target, width = index.query()
         if primary == 'max':
             primary_var = np.argmax(relative)
         elif primary == 'random':
@@ -156,8 +172,17 @@ def gapsplit(
                 new_sample[new_sample < fva.minimum] = fva.minimum[new_sample < fva.minimum]
 
             samples[k,:] = new_sample
+            # Failed attempts never enter the index. Use the same clipped
+            # float64 values as the original history, including Series input.
+            if index is not None:
+                try:
+                    index.add(samples[k, idxs])
+                except ValueError:
+                    if gap_method == "indexed":
+                        raise
+                    index = None  # The full history is still available.
             k += 1
-            if k % report_interval == 0:
+            if report_interval and k % report_interval == 0:
                 elapsed = time.time() - start_time
                 remaining = elapsed / k * (n - k)
                 report(report_format.format(
@@ -267,6 +292,86 @@ def _generate_sample_gurobi_direct(
     return solution
 
 
+@lru_cache(maxsize=1)
+def _load_index():
+    path = Path(__file__).resolve().with_name("LOCAL__gap_index.so")
+    lib = ctypes.CDLL(str(path))
+    vector = np.ctypeslib.ndpointer(np.float64, ndim=1, flags=("C_CONTIGUOUS", "ALIGNED"))
+    ptr, integer = ctypes.c_void_p, ctypes.c_int
+    lib.gaps_new.argtypes = [integer, integer, integer, vector, vector]
+    lib.gaps_new.restype = ptr
+    lib.gaps_add.argtypes = [ptr, vector]
+    lib.gaps_add.restype = integer
+    lib.gaps_read.argtypes = [ptr, vector, vector]
+    lib.gaps_read.restype = integer
+    lib.gaps_free.argtypes = [ptr]
+    lib.gaps_free.restype = None
+    return lib
+
+
+class _GapIndex:
+    """One independent tree per eligible reaction, in FVA column order."""
+
+    def __init__(self, low, high, capacity, threads):
+        low = np.require(low, dtype=np.float64, requirements=["C", "A"])
+        high = np.require(high, dtype=np.float64, requirements=["C", "A"])
+        if low.ndim != 1 or high.shape != low.shape or not 0 < low.size < 2**31:
+            raise ValueError("Invalid FVA dimensions")
+        if not isinstance(capacity, (int, np.integer)) or not 0 < capacity < 2**31:
+            raise ValueError("Invalid index capacity")
+        self.span = high - low
+        if not (np.isfinite(self.span) & (self.span > 0)).all():
+            raise ValueError("The index needs finite positive FVA ranges")
+        self.lib = _load_index()
+        self.handle = self.lib.gaps_new(low.size, int(capacity), int(threads), low, high)
+        if not self.handle:
+            raise MemoryError("Could not allocate the gap index")
+        self._release = weakref.finalize(self, self.lib.gaps_free, self.handle)
+
+    def add(self, row):
+        if row.shape != self.span.shape:
+            raise ValueError("Incorrect reaction count")
+        error = self.lib.gaps_add(self.handle, row)
+        if error == 3:
+            raise ValueError("Sample outside the FVA interval or nonfinite")
+        if error:
+            raise RuntimeError("Gap index at capacity or closed")
+
+    def query(self):
+        left = np.empty_like(self.span)
+        width = np.empty_like(self.span)
+        if self.lib.gaps_read(self.handle, left, width):
+            raise RuntimeError("Gap index closed")
+        # Keep the original NumPy operation order for roundoff and ties.
+        return width / self.span, left + width / 2, width
+
+
+def _make_index(method, fva, idxs, n, threads, enforce_range):
+    if method == "sort":
+        return None
+    if method not in ("auto", "indexed"):
+        raise ValueError("gap_method must be 'auto', 'indexed' or 'sort'")
+    if not isinstance(threads, (int, np.integer)) or not 1 <= threads <= 256:
+        raise ValueError("gap_threads must be an integer from 1 to 256")
+    try:
+        # Without clipping, a new value can expand the observed range.
+        if not enforce_range:
+            raise ValueError("The indexed method requires enforce_range=True")
+        bounds = fva.iloc[idxs, :]
+        if any(np.result_type(x.to_numpy(), np.float64) != np.float64
+               for x in (bounds.minimum, bounds.maximum)):
+            raise ValueError("FVA precision is incompatible with the float64 index")
+        return _GapIndex(bounds.minimum.to_numpy(), bounds.maximum.to_numpy(),
+                         n, threads)
+    except OSError as exc:
+        if method == "indexed":
+            raise RuntimeError("Build the native gap index in python/ with make") from exc
+    except (ValueError, MemoryError):
+        if method == "indexed":
+            raise
+    return None
+
+
 def _maxgap(points, fva=None):
     # points has rows = samples, columns = variables
 
@@ -330,5 +435,9 @@ def _reduce_gurobi(cobra):
 
 
 if __name__ == '__main__':
-    model = cobra.test.create_test_model('textbook')
+    if hasattr(cobra.io, 'load_model'):
+        model = cobra.io.load_model('textbook')
+    else:
+        import cobra.test
+        model = cobra.test.create_test_model('textbook')
     gapsplit(model,100,primary="sequential")
