@@ -1,0 +1,6 @@
+-r ../../requirements.txt
+
+# CPLEX example and benchmark
+cplex==22.2.0.0
+matplotlib==3.10.8 ; python_version < "3.11"
+matplotlib==3.11.2 ; python_version >= "3.11"

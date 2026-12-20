@@ -18,8 +18,16 @@ python3 python/benchmark/plot.py --output cumulative.png
 
 ## Run the comparison
 
-Use a full Git checkout with both commits above, GNU Make, an OpenMP-capable
-C++14 compiler (`g++`) and a working CPLEX installation. The measurements
+Use a full Git checkout with both commits above, GNU Make and an
+OpenMP-capable C++14 compiler (`g++`). From the repository root, install the
+[benchmark dependencies](requirements.txt) in an
+[activated Python environment](../../README.md#python).
+
+```sh
+python -m pip install -r python/benchmark/requirements.txt
+```
+
+This includes the sampler dependencies, CPLEX and Matplotlib. The measurements
 used Linux on AMD EPYC, Python 3.10.14, COBRApy 0.32.1, CPLEX 22.2.0.0,
 NumPy 1.26.4 and pandas 2.2.3.
 

@@ -61,12 +61,22 @@ To sample [TIGER](https://github.com/pauljensen/tiger), pass the model to `gapsp
 ## Python
 
 The Python sampler uses [COBRApy](https://opencobra.github.io/cobrapy).
-Build the gap index and run the quick tests from the repository root.
+Start with Python 3.10–3.12. From the repository root on Linux or macOS,
+create a virtual environment and install the [sampler dependencies](requirements.txt).
 
 ```sh
-cd python
-make test
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+make -C python test
 ```
+
+The last command needs Make and a C++14 compiler. It builds the index and
+runs the solver-independent tests. The default sampling settings require
+a solver that supports quadratic objectives. For the CPLEX example and
+[benchmark](python/benchmark/README.md), use
+`python -m pip install -r python/benchmark/requirements.txt`.
+This also installs the sampler dependencies.
 
 You can also run the sampler without compiling anything. By default, it uses
 the index if available and sorts the previous samples otherwise. The setting

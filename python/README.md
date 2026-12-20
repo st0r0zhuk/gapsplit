@@ -16,11 +16,17 @@ uses no random draws and leaves the solver calls in the same order.
 
 ## Try it
 
-Use Python 3 with COBRApy, NumPy and pandas. The default secondary targets
-require a solver that supports quadratic objectives. The example uses CPLEX.
+The example uses CPLEX for its quadratic objective. In an
+[activated virtual environment](../README.md#python), run these commands
+from the repository root with Make and a C++14 compiler available.
 
-Run `make` in the `python` directory with a C++14 compiler available.
-Start Python in that directory to try this example.
+```sh
+python -m pip install -r python/benchmark/requirements.txt
+cd python
+make
+```
+
+Start Python in the `python` directory.
 
 ```python
 import cobra
