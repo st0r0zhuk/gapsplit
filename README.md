@@ -4,10 +4,22 @@ Efficient random sampling for constraint-based (COBRA) models. `gapsplit` sample
 
 GapSplit is available for [MATLAB](#matlab) and [Python](#python).
 
-The `optimized` branch adds an optional speedup for Python. After each draw,
-GapSplit updates the gaps between sampled values so it can find the next
-target without sorting every previous draw. The [Python guide](python/README.md)
-explains how to build it and compare the results with the original sampler.
+## Faster sampling in Python
+
+The original sampler sorts all previous flux values before each attempt.
+The [optional C++ index](python/README.md) keeps track of the widest gap
+for each reaction. After a draw, it updates only the gap containing the
+new value. Both methods use the same rule to choose the next target.
+
+In one paired run on COBRApy’s *E. coli* core model, 20,000 draws took
+**23 min 25 s** with the original sampler and **5 min 22 s** with the
+index, a **4.36× speedup**. All 1,900,000 flux values matched bit for bit.
+
+![Cumulative time for 20,000 draws. Original GapSplit took 23 min 25 s and indexed GapSplit took 5 min 22 s.](python/benchmark/cumulative.png)
+
+Both runs used CPLEX, 13 cores and seed 42. We recorded elapsed time every
+50 draws. [Reproduce the benchmark](python/benchmark/README.md) or
+[download the timings](python/benchmark/data/time_by_draw.csv).
 
 ## Matlab
 

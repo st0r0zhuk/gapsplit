@@ -1,0 +1,16 @@
+{
+  "draws": 20000,
+  "seed": 42,
+  "cores": 13,
+  "original_s": 1405.255332439,
+  "optimized_s": 322.171103109,
+  "speedup": 4.361829223285618,
+  "fluxes": 1900000,
+  "mismatches": 0,
+  "max_abs_difference": 0.0,
+  "same_labels": true,
+  "same_rng": true,
+  "exact": true,
+  "original_sha256": "152c71183ced98309ce4c472ea8c4b89a88cc50f7779eb557a81bd9da01a9d20",
+  "optimized_sha256": "152c71183ced98309ce4c472ea8c4b89a88cc50f7779eb557a81bd9da01a9d20"
+}
